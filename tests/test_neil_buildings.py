@@ -136,3 +136,28 @@ class TestSubmission:
         median_ape = float(np.median(np.abs(yhat - y) / y))
         assert median_ape < 0.329, \
             f"median APE {median_ape:.4f} does not beat baseline 0.329 — keep tuning!"
+
+
+# ── consistency / leakage guards ─────────────────────────────────────────────
+
+class TestConsistency:
+    def test_submission_matches_notebook_metrics(self, submission, test_set):
+        """The CSV on disk must be the one the notebook produced (catches stale submissions)."""
+        import json
+        metrics_path = ROOT / "submissions" / "neil_buildings_metrics.json"
+        if not metrics_path.exists():
+            pytest.skip("metrics json not yet generated — run the notebook first")
+        recorded = json.loads(metrics_path.read_text())["median_ape"]
+        m = test_set.merge(submission, on="property_id", how="left")
+        y, yhat = m["annual_heat_kwh"].to_numpy(), m["predicted_heat_kwh"].to_numpy()
+        actual = float(np.median(np.abs(yhat - y) / y))
+        assert actual == pytest.approx(recorded, abs=1e-4), \
+            f"CSV scores {actual:.4f} but notebook recorded {recorded:.4f}: submission is stale"
+
+    def test_notebook_does_not_fit_or_tune_on_test(self):
+        """No test-split data may appear in eval_set (early stopping / tuning on test is leakage)."""
+        import json, re
+        nb = json.loads((ROOT / "notebooks" / "building_heat" / "neil_buildings.ipynb").read_text())
+        code = "\n".join("".join(c["source"]) for c in nb["cells"] if c["cell_type"] == "code")
+        for block in re.findall(r"eval_set\s*=\s*\[.*?\]\s*[,)]", code, flags=re.S):
+            assert "test" not in block.lower(), f"test data used in eval_set: {block!r}"
